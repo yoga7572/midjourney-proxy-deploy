@@ -30,7 +30,7 @@ docker build -t midjourney-proxy:v12.2.2-hyphenfix-<date> .
 ```bash
 docker run -d --name midjourney-proxy --user root --restart always \
   --network app-network --network-alias midjourney-proxy \
-  -p 127.0.0.1:8086:8080 --env-file /srv/midjourney-proxy/proxy.env \
+  -p 127.0.0.1:8086:8080 --env-file /srv/midjourney-proxy/secrets/proxy.env \
   -v /srv/midjourney-proxy/data:/app/data \
   -v /srv/midjourney-proxy/attachments:/app/wwwroot/attachments \
   -v /srv/midjourney-proxy/ephemeral-attachments:/app/wwwroot/ephemeral-attachments \
