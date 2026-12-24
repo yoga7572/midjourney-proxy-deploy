@@ -1,40 +1,53 @@
-# midjourney-proxy 部署補丁
+# midjourney-proxy hyphen fix (v12.2.2)
 
-上游：https://github.com/trueai-org/midjourney-proxy （GPL-3.0），基於 tag `v12.2.2`。
+A one-line fix for the prompt parser of [trueai-org/midjourney-proxy](https://github.com/trueai-org/midjourney-proxy), packaged as a patch, a regression test and a Dockerfile that overlays the rebuilt assembly on the official `v12.2.2` image.
 
-## 補丁
+> **You probably do not need this repository.** The same fix is already upstream and is part of the `v12.2.3` tag. Upgrade to `v12.2.3` or later if you can. This repository is only useful if you have to stay on `v12.2.2`.
 
-`mj-proxy-hyphen.patch`：`MjPromptParser.Parse` 的參數值不能含 `-`。參考圖網址（主機名或路徑）一帶連字號，`--edit`／`--sref`／`--oref` 的參數就剝不乾淨；V8 `--edit` 的開始訊息是 UPDATE 而非 CREATE，只能靠提示詞比對，結果任務一直停在 SUBMITTED 到超時（2026-11-09 實測）。
+## The problem
 
-`tests/MjPromptParserHyphenTests.cs`：放進上游 `src/Midjourney.Tests/` 的回歸測試。
+In `v12.2.2`, `MjPromptParser.Parse` uses a regular expression that does not allow `-` inside a parameter value:
 
-## 重建
+```
+--([a-zA-Z]+)(?:\s+([^-]+?))?(?=\s+--|$)
+```
+
+Reference image URLs often contain hyphens in the host or path. When they do, `--edit`, `--sref` or `--oref` and the URL are not removed from `CleanPrompt`.
+
+That matters because Discord echoes the prompt back with shortened links, and the proxy compares the two clean prompts to find the task a message belongs to. The start message of a V8 `--edit` job arrives as a message update rather than a message creation, so prompt matching is the only way to bind it. With a hyphenated URL the match fails and the task stays in `SUBMITTED` until it times out, although Midjourney has finished the image.
+
+## The fix
+
+[`mj-proxy-hyphen.patch`](mj-proxy-hyphen.patch) lets a value contain single hyphens. A value now ends only at the next ` --parameter` or at the end of the prompt.
+
+Known limit: a double hyphen inside a value (for example `a--b.png`) is still not parsed. This was also the case before the patch.
+
+## Apply and verify
+
+You need git and the .NET 8 SDK. Run from the root of this repository:
 
 ```bash
 git clone --depth 1 --branch v12.2.2 https://github.com/trueai-org/midjourney-proxy mjp
 git -C mjp apply ../mj-proxy-hyphen.patch
 cp tests/MjPromptParserHyphenTests.cs mjp/src/Midjourney.Tests/
-docker run --rm -v $PWD/mjp:/src -w /src mcr.microsoft.com/dotnet/sdk:8.0 sh -c \
-  "dotnet test src/Midjourney.Tests/Midjourney.Tests.csproj --filter FullyQualifiedName~MjPromptParserHyphenTests && \
-   dotnet build src/Midjourney.Base/Midjourney.Base.csproj -c Release"
-cp mjp/src/Midjourney.Base/bin/Release/net8.0/Midjourney.Base.dll .
-docker build -t midjourney-proxy:v12.2.2-hyphenfix-<date> .
+dotnet test mjp/src/Midjourney.Tests/Midjourney.Tests.csproj \
+  --filter FullyQualifiedName~MjPromptParserHyphenTests
 ```
 
-在 macOS 打包上傳時用 `COPYFILE_DISABLE=1 tar --no-xattrs`，否則 `._*` 檔會讓編譯失敗。
+To see the test catch the bug, skip the `git apply` step: both tests then fail.
 
-## 部署
-
-必須 `--user root`（否則 SQLite 唯讀），埠只綁本機：
+## Build the overlay image
 
 ```bash
-docker run -d --name midjourney-proxy --user root --restart always \
-  --network app-network --network-alias midjourney-proxy \
-  -p 127.0.0.1:8086:8080 --env-file /srv/midjourney-proxy/secrets/proxy.env \
-  -v /srv/midjourney-proxy/data:/app/data \
-  -v /srv/midjourney-proxy/attachments:/app/wwwroot/attachments \
-  -v /srv/midjourney-proxy/ephemeral-attachments:/app/wwwroot/ephemeral-attachments \
-  -v /srv/midjourney-proxy/logs:/app/logs midjourney-proxy:v12.2.2-hyphenfix-<date>
+dotnet build mjp/src/Midjourney.Base/Midjourney.Base.csproj -c Release
+cp mjp/src/Midjourney.Base/bin/Release/net8.0/Midjourney.Base.dll .
+docker build -t midjourney-proxy:v12.2.2-hyphenfix .
 ```
 
-上游合入修正後改回官方映像，並刪除本倉庫的覆蓋層。
+The [`Dockerfile`](Dockerfile) only replaces `/app/Midjourney.Base.dll` in the official image. Run the result the way you run the official one; see the upstream documentation for configuration.
+
+If you pack the sources on macOS to build them on another machine, use `COPYFILE_DISABLE=1 tar --no-xattrs`. Otherwise the `._*` files end up in the archive and break the build.
+
+## License
+
+[GPL-3.0](LICENSE), the license of the upstream project. The patch is a derivative work of midjourney-proxy, which belongs to its authors. Upstream's own [`LICENSE`](https://github.com/trueai-org/midjourney-proxy/blob/v12.2.2/LICENSE) appends a section of additional terms on lawful use; read it before you use or redistribute a patched build. This repository is not affiliated with trueai-org or Midjourney.
